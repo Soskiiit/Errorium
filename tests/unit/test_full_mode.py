@@ -289,12 +289,11 @@ class TestFullEndToEnd(unittest.TestCase):
     def test_no_shard_sample_files_and_cleanup_after_publish(self):
         index_dir = os.path.join(self.root, "index")
         self._run(index_dir, spimi=2)
-        building = os.path.join(index_dir, ".building")
-        leftover = [n for n in os.listdir(building)
-                    if n.startswith(("block_s", "graph_shard_", "doc_lengths_shard_"))]
+        self.assertFalse(os.path.exists(os.path.join(index_dir, ".building")))
+        leftover = [n for n in os.listdir(index_dir)
+                    if n.startswith(("block_s", "graph_shard_", "doc_lengths_shard_")) or n.endswith(".tmp")]
         self.assertEqual(leftover, [], leftover)
-        self.assertEqual(os.listdir(building), ["build_state.json"])
-        self.assertFalse(any(n.endswith(".tmp") for n in os.listdir(index_dir)))
+        self.assertIn("build_state.json", os.listdir(index_dir))
 
     def test_global_graph_nodes_and_edges_only_valid(self):
         index_dir = os.path.join(self.root, "index")

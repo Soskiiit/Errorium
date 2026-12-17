@@ -45,7 +45,7 @@ MANIFEST_FILE = "full_manifest.json"
 
 
 def _state_path(cfg: Config) -> str:
-    return os.path.join(cfg.index_output_path, BUILDING_DIR, BUILD_STATE_FILE)
+    return os.path.join(cfg.index_output_path, BUILD_STATE_FILE)
 
 
 def _params_signature(cfg: Config) -> str:
@@ -131,8 +131,6 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
     out_dir = cfg.index_output_path
     K = cfg.shard_count
     workers = cfg.full_workers
-    building = os.path.join(out_dir, BUILDING_DIR)
-    os.makedirs(building, exist_ok=True)
     state_path = _state_path(cfg)
 
     state = _load_state(cfg)
@@ -149,7 +147,15 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
         except (OSError, ValueError):
             pass  # повреждён — пересобираем
 
+    building = os.path.join(out_dir, BUILDING_DIR)
+    os.makedirs(building, exist_ok=True)
+
     todo = [r for r in range(K) if r not in done]
+    if not todo and not os.path.isdir(building):
+        raise ValueError(
+            "shards done but .building артефакты отсутствуют и индекс не опубликован: "
+            "удалите build_state.json для полной пересборки"
+        )
     log(f"[full] шардов K={K}, воркеров FULL_WORKERS={workers}, готовых: {len(done)}, в работе: {len(todo)}")
 
     jobs = [(r, cfg, building, cfg.spimi_block_postings) for r in todo]
@@ -226,10 +232,12 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
     _atomic_write_json(os.path.join(building, MANIFEST_FILE), manifest)
     _publish(building, out_dir, meta, {"graph.db": global_graph, MANIFEST_FILE: os.path.join(building, MANIFEST_FILE)})
 
-    # --- очистка промежуточных артефактов full-сборки (п. 4.6 шаг 5); build_state.json остаётся
+    # --- очистка промежуточных артефактов full-сборки (п. 4.6 шаг 5); build_state.json (в корне индекса) остаётся
     for pattern in ("block_s*_*.run", "graph_shard_*.db", "doc_lengths_shard_*.bin"):
         for path in glob.glob(os.path.join(building, pattern)):
             os.remove(path)
+    # .building больше не нужен: блоки/шарды удалены, state лежит рядом с индексом
+    shutil.rmtree(building, ignore_errors=True)
 
     log(f"[full] опубликовано за {time.time() - started:.1f} с: документов {meta['num_documents']}, "
         f"термов {meta['vocabulary_size']}, рёбер {graph_counts['edges']}; средняя длина {meta['avg_doc_length']:.1f}")

@@ -48,7 +48,9 @@ class TestIndexerCompose(unittest.TestCase):
         self.assertRegex(self.text, r"\./benchmark:/app/benchmark(:ro)?")
 
     def test_memory_limit_matches_spec(self):
-        self.assertRegex(self.text, r"mem_limit:\s*4g")
+        # п. 4.8: sample/corpus ≤ 4 ГБ; full-сборка — лимит контейнера 12g (T5, п. 4.6/4.7)
+        self.assertRegex(self.text, r"mem_limit:\s*(12g|4g)")
+        self.assertIn("full: до 12 ГБ", self.text)
 
     def test_main_compose_untouched_by_indexer(self):
         self.assertNotIn("indexer", read("docker-compose.yml"))
