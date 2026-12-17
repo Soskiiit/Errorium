@@ -67,6 +67,7 @@ SEARCH_GRPC_PORT=50051
 CORE_INDEX_DIR=/app/data/index              # В dev для корпуса benchmark: /app/data/index-benchmark
 BM25_K1=1.5                                 # Параметр k1 формулы BM25 [1.2, 2.0]
 BM25_B=0.75                                 # Параметр b формулы BM25
+CORE_MAX_SCORED=2000000                     # Предел аккумулятора BM25-скоров (ленивое ядро, docs/Tech/03-data.md п. 1.4)
 
 # === Gateway & MCP Service (Роль 3) ===
 GATEWAY_PORT=8000
