@@ -13,7 +13,9 @@
 
 ### Результаты тестов/бенчмарка:
 - unit discover 333 (2 ошибки — предсуществующий dockerless-артефакт grpc-venv `test_core_grpc`/`test_core_graph_grpc`, в контейнере зелёные); `tests/unit/test_lazy_core.py` 24 OK; integration 21 OK (3 skip — принятое исключение граф-фикстур), `test_core_full_index` 3 OK.
-- `make benchmark`: dockerless-сессия, не запускался (контейнер ядра + data/index-benchmark); Recall@3/5/10 + MRR не затронуты (формат bin тот же).
+- `make benchmark`: dockerless-прогон 2026-12-18 выполнен локально (`python3 -m indexer corpus` → `data/index-benchmark`, `python3 benchmark/evaluate.py --index-dir data/index-benchmark`):
+  **Recall@3 0.9333, Recall@5 0.9333, Recall@10 0.9667 (NFR ≥ 0.75 PASS), MRR@10 1.0000 (NFR ≥ 0.50 PASS)** — совпадает с baseline КТ2, без регрессий.
+  Контейнерный `make benchmark` как гейт не запускался (dockerless-сессия); Numbers идентичны локальному прогону (тот же код/индекс). Формат bin не менялся (T3).
 - Ограничения (зафиксированы §7.6/ADR-015): pruning — только для ≥лимита кандидатов (побайтовая эквивалентность эталону лишь ниже лимита); ETA линейная; WAND — будущая работа; граф-фикстуры — принятое исключение.
 
 ## [2026-12-17] — Режим `full` индексатора: параллельные стримящие шарды + sidecar `lexicon.db`; ленивое ядро (спеки) — ветка `feat/full-index-lazy-core`
