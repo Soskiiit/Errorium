@@ -183,3 +183,23 @@ python3 benchmark/evaluate.py
 - `make test-unit`: <N> passed / <M> skipped / известные красные до реализации своей задачи.
 - `make test-integration`: <N> passed; граф-фикстуры: <падение/пропуск> — принятое исключение.
 - `make benchmark`: Recall@3 = …, Recall@5 = …, Recall@10 = … (≥ 0.75), MRR = … (≥ 0.50).
+
+## 7.6. Фактические числа прогона гейтов (dockerless-сессия 2026-12-18, волна B+C)
+
+- Волна B (индексатор full): unit 333 (2 ошибки — предсуществующий артефакт окружения `tests/unit/test_core_grpc.py`
+  / `test_core_graph_grpc.py`: отсутствует `.venv/lib/python3.14/site-packages` grpcio; в контейнере `make test-unit`
+  они зелёные), метки `tests/unit/test_full_mode.py` (23) + расширения `test_spimi.py` зелёные, unit-тесты
+  `test_core_engine` (wave C, ленивое ядро по умолчанию) зелёные БЕЗ правок; integration 21 OK (3 skip —
+  принятое исключение граф-фикстур 27539308/15478423, не правились). CLI `python -m indexer full` на синтетическом
+  мини-дампе K=4, workers=2: шарды 8/64 за +758s (~106k документов/шард), ETA ≈ 5300s, байты workers=1 vs 2 равны,
+  повторный запуск не пересобирает (`.building` удалён, `build_state.json` в корне индекса).
+- Волна C (ленивое ядро): `tests/unit/test_lazy_core.py` (24): `LazyLexicon` ≡ `read_lexicon` по каждому терму
+  (get/KeyError-протокол), `len/vocabulary_size` из metadata; `LazyDocLengths` ≡ `read_doc_lengths` для всех id
+  (missing → dict.get; не материализован по интерфейсу); `iter_postings` — генератор ≡ `read_postings` парами/порядком;
+  ограниченный аккумулятор (`CoreConfig(core_max_scored=5)`): ниже лимита top-k идентичен неограниченному, при
+  превышении `last_accumulator_size` ≤ лимита; `Index.load` с `lexicon.db` → mode "lazy", без sidecar → "dict";
+  `Engine.search` идентичен lazy vs dict на 5 запросах (score 9 знаков). Integration `test_core_full_index.py` (3):
+  `run_full` K=4 → `Engine.load` mode "lazy", BM25 совпадает с файловым эталоном (9 знаков), копия без `lexicon.db`
+  → dict-режим, результаты идентичны, `ThreadStore.tags` лёгкий фильтр без тел (java-тег), top-k тела не поднимаются.
+- `make benchmark` не запускался в сессии (нужен контейнер ядра + `data/index-benchmark`; dockerless). Формат bin
+  sample/corpus побайтно не менялся (T3), метрики baseline не затрагиваются.
