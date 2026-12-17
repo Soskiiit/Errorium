@@ -1,5 +1,21 @@
 # CHANGE_HISTORY.md — История изменений проекта Errorium
 
+## [2026-12-18] — Волна C: ленивое ядро (T6–T8) + числа гейтов dockerless-сессии
+
+### Затронутые компоненты и спецификации:
+- `docs/Tech/03-data.md` п. 1.4 (реализация), `docs/Tech/02-running.md`, `.env.example` (`CORE_MAX_SCORED`), `docs/Service/verification.md` §7.6 (числа прогона)
+- `services/search_engine_core/src/core/{engine.py (Index.load: режим по lexicon.db; vocabulary_size; search: bounded-аккумулятор heapq.nlargest, теги-фильтр через лёгкий ThreadStore.tags без тел, тела только финальный top-k, хук last_accumulator_size), lazy.py (LazyLexicon SQLite ro + опц. LRU ≤10000, LazyDocLengths mmap+bisect get/len/close, iter_postings), config.py (core_max_scored env CORE_MAX_SCORED default 2_000_000)}`, `services/search_engine_indexer/src/indexer/index_format.py` (`iter_postings` потоковый)
+- `tests/unit/test_lazy_core.py` (T6), `tests/integration/test_core_full_index.py` (T8), `STATUS.md`
+
+### Суть изменений:
+1. T6 — красные тесты ленивого ядра (имена зафиксированы: LazyLexicon, LazyDocLengths, iter_postings, core_max_scored, last_accumulator_size, Index.mode). T7 — реализация: sidecar lexicon.db read-only (SQLite `mode=ro`), vocabulary_size из metadata без сканирования таблицы; mmap doc_lengths.bin + bisect по записям <II> (файл отсортован), get даёт dict.get-семантику (0 для BM25), файл не материализуется; iter_postings — потоковый varint-декод без списка (read_postings остаётся); Engine.search: pruning `len(doc_scores) > core_max_scored` → nlargest, финальный nlargest ties (score DESC/doc_id ASC), фильтрация всех кандидатов через лёгкий ThreadStore.tags (SELECT doc_id, tags без тел), nodes с телами только финальный top-k, total_hits — число прошедших фильтр (семантика прежняя); Engine.load выбирает lazy при наличии lexicon.db, иначе dict (обратная совместимость; в dit-режиме численно идентично — существующие тесты ядра зелёные без правок). T8 — `Engine.load` full-индекса в lazy-режиме + копия без sidecar в dict + `ThreadStore.tags` (интеграция run_full K=4) + gRPC-контракт без правок.
+2. Формат bin не менялся (побайтно эквивалентно T3 — sidecar только добавляется).
+
+### Результаты тестов/бенчмарка:
+- unit discover 333 (2 ошибки — предсуществующий dockerless-артефакт grpc-venv `test_core_grpc`/`test_core_graph_grpc`, в контейнере зелёные); `tests/unit/test_lazy_core.py` 24 OK; integration 21 OK (3 skip — принятое исключение граф-фикстур), `test_core_full_index` 3 OK.
+- `make benchmark`: dockerless-сессия, не запускался (контейнер ядра + data/index-benchmark); Recall@3/5/10 + MRR не затронуты (формат bin тот же).
+- Ограничения (зафиксированы §7.6/ADR-015): pruning — только для ≥лимита кандидатов (побайтовая эквивалентность эталону лишь ниже лимита); ETA линейная; WAND — будущая работа; граф-фикстуры — принятое исключение.
+
 ## [2026-12-17] — Режим `full` индексатора: параллельные стримящие шарды + sidecar `lexicon.db`; ленивое ядро (спеки) — ветка `feat/full-index-lazy-core`
 
 ### Затронутые компоненты и спецификации:
