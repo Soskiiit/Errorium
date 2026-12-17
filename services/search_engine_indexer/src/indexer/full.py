@@ -129,7 +129,17 @@ def _elapsed(started: float) -> str:
 
 
 def _shard_done_log(started: float, shard: int, k: int, c: Dict[str, int], ready: int) -> str:
-    return (f"[full] +{_elapsed(started)} шард {shard}/{k} готов: документов {c['docs']}, "
+    """Прогресс шарда: прошедшие секунды, доля r/K (проценты) и линейная ETA (elapsed/ready × остаток).
+
+    ETA грубая (шарды разного размера), помечена «≈». При ready=0 ETA не считается.
+    """
+    elapsed = time.time() - started
+    pct = f"{100 * ready / k:.0f}%" if k > 0 else "0%"
+    if ready > 0:
+        eta = int(elapsed / ready * (k - ready))
+        return (f"[full] +{elapsed:.0f}s [{pct}] шард {shard}/{k} готов: документов {c['docs']}, "
+                f"токенов {c['tokens']}, блоков {c['blocks']} (всего готово {ready}/{k}, ≈ ещё {eta}s)")
+    return (f"[full] +{elapsed:.0f}s [{pct}] шард {shard}/{k} готов: документов {c['docs']}, "
             f"токенов {c['tokens']}, блоков {c['blocks']} (всего готово {ready}/{k})")
 
 
