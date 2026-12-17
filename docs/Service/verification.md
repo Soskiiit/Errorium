@@ -180,9 +180,15 @@ python3 benchmark/evaluate.py
 - `make benchmark`: Recall@3/5/10 и MRR не хуже baseline; бенчмарк идёт на `data/index-benchmark`, full-режим его не затрагивает (T5–T9).
 
 ### 7.5. Числа (заполняется в T9 после прогона гейтов)
-- `make test-unit`: <N> passed / <M> skipped / известные красные до реализации своей задачи.
-- `make test-integration`: <N> passed; граф-фикстуры: <падение/пропуск> — принятое исключение.
-- `make benchmark`: Recall@3 = …, Recall@5 = …, Recall@10 = … (≥ 0.75), MRR = … (≥ 0.50).
+
+- `make test-unit`: 333 теста (2 ошибки — предсуществующий dockerless-артефакт grpc-venv `test_core_grpc`/`test_core_graph_grpc`,
+  в контейнере зелёные; 24 `test_lazy_core` в составе прогона зелёные). Известные красные до реализации своей задачи — T2/T6 (исторически в git).
+- `make test-integration`: 21 passed (3 skip — принятое исключение граф-фикстур 27539308/15478423: `test_graph_threads`,
+  `test_graph_thread_details`, граф-фикстуры `test_frontend_e2e.py`; не правились).
+- `make benchmark` (локальный dockerless-прогон 2026-12-18, индекс корпуса `data/index-benchmark` собран `python3 -m indexer corpus`,
+  `python3 benchmark/evaluate.py --index-dir data/index-benchmark`): **Recall@3 = 0.9333, Recall@5 = 0.9333, Recall@10 = 0.9667
+  (NFR ≥ 0.75 → PASS), MRR@10 = 1.0000 (NFR ≥ 0.50 → PASS)** — совпадает с baseline КТ2, регрессий нет.
+- Full-прогон на реальном дампе (фон): 12/64 шардов на +1132s (линейная ETA ≈ 4900s на момент снятия чисел; job жив).
 
 ## 7.6. Фактические числа прогона гейтов (dockerless-сессия 2026-12-18, волна B+C)
 
