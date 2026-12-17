@@ -1,5 +1,68 @@
 # CHANGE_HISTORY.md — История изменений проекта Errorium
 
+## [2026-12-18] — Фиксы ревью итерации 3: конкурентность ленивого ядра, импорт Python 3.13, guard возобновления, CORE_MAX_SCORED в compose
+
+### Затронутые компоненты и спецификации:
+- `services/search_engine_indexer/src/indexer/index_format.py` (импорт `Iterator`), `services/search_engine_core/src/core/lazy.py` (`LazyLexicon`: `check_same_thread=False` + лок), `services/search_engine_indexer/src/indexer/full.py` (guard возобновления до `makedirs`), `docker-compose.yml`, `docker-compose.dev.yml` (проброс `CORE_MAX_SCORED`)
+- Тесты: `tests/unit/test_index_format.py` (+1: вычислимость аннотаций `iter_postings`), `tests/unit/test_lazy_core.py` (+1: конкурентный поиск из пула потоков), `tests/unit/test_full_mode.py` (+1: возобновление без артефактов → ошибка)
+- `docs/Tech/03-data.md` п. 1.4 / ADR-015 — уточнение реализации (потокобезопасный `LazyLexicon`); формат индекса и схема sidecar не менялись
+
+### Суть изменений:
+1. **Импорт `Iterator` (критично для контейнеров):** `iter_postings` (T7) использовал `Iterator` в аннотации без импорта. Хостовый Python 3.14 (PEP 649, ленивые аннотации) маскировал `NameError`, а контейнеры на Python 3.13 падали при импорте индексатора/ядра — `make index-full` и `make benchmark` в контейнере не работали. Регрессионный тест через `typing.get_type_hints` (принудительно вычисляет аннотации и на 3.14).
+2. **Потокобезопасность `LazyLexicon` (критично для gRPC):** одно SQLite-соединение с `check_same_thread=True` при сервере `ThreadPoolExecutor(max_workers=10)` — конкурентные поиски в ленивом режиме падали с `ProgrammingError` (воспроизведено пулом потоков; ни один существующий тест не покрывал этот путь). Фикс: `check_same_thread=False` + `threading.Lock` вокруг lookup и LRU-кэша; регрессионный тест — 10 потоков × 30 поисков против dict-эталона.
+3. **Мёртвый guard в `run_full`:** `os.makedirs(.building)` выполнялся до проверки наличия артефактов, поэтому при state «все шарды готовы» и утраченных артефактах тихо публиковался пустой индекс. Проверка перенесена до `makedirs` и смотрит на блоки/шардовые node-БД; регрессионный тест.
+4. **Проброс `CORE_MAX_SCORED`:** переменная была в `.env.example`, но не передавалась в контейнер ядра (тот же класс дыры, что ADR-013). Добавлена в `docker-compose.yml` и `docker-compose.dev.yml` (`${CORE_MAX_SCORED:-2000000}`).
+
+### Результаты тестов/бенчмарка:
+- Регрессионные тесты красные до фиксов (NameError / ProgrammingError / пустая публикация), зелёные после.
+- `make test-unit`: 336 тестов, 2 ошибки — предсуществующий артефакт окружения хоста (нет grpcio/.venv: `test_core_grpc`/`test_core_graph_grpc`); в контейнере ядра эти 22 теста прогнаны — OK.
+- `make test-integration`: 21 OK (3 skip — принятое исключение граф-фикстур 27539308/15478423, не правились).
+- `make benchmark` (контейнер ядра, Python 3.13, ленивый режим): **Recall@3 0.9333, Recall@5 0.9333, Recall@10 0.9667 (NFR PASS), MRR@10 1.0000 (NFR PASS)** — совпадает с baseline КТ2, регрессий нет. На этой машине `make benchmark` требует `.env` (`POSTGRES_PASSWORD`/`GARAGE_SECRET_KEY` для интерполяции compose); прогон выполнен с dummy-значениями только для интерполяции, файлы не менялись.
+- Формат индекса не менялся (`FORMAT_VERSION=1`, схема `lexicon.db` та же) — строящийся full-индекс сервируется после фиксов без пересборки.
+
+## [2026-12-18] — Волна C: ленивое ядро (T6–T8) + числа гейтов dockerless-сессии
+
+### Затронутые компоненты и спецификации:
+- `docs/Tech/03-data.md` п. 1.4 (реализация), `docs/Tech/02-running.md`, `.env.example` (`CORE_MAX_SCORED`), `docs/Service/verification.md` §7.6 (числа прогона)
+- `services/search_engine_core/src/core/{engine.py (Index.load: режим по lexicon.db; vocabulary_size; search: bounded-аккумулятор heapq.nlargest, теги-фильтр через лёгкий ThreadStore.tags без тел, тела только финальный top-k, хук last_accumulator_size), lazy.py (LazyLexicon SQLite ro + опц. LRU ≤10000, LazyDocLengths mmap+bisect get/len/close, iter_postings), config.py (core_max_scored env CORE_MAX_SCORED default 2_000_000)}`, `services/search_engine_indexer/src/indexer/index_format.py` (`iter_postings` потоковый)
+- `tests/unit/test_lazy_core.py` (T6), `tests/integration/test_core_full_index.py` (T8), `STATUS.md`
+
+### Суть изменений:
+1. T6 — красные тесты ленивого ядра (имена зафиксированы: LazyLexicon, LazyDocLengths, iter_postings, core_max_scored, last_accumulator_size, Index.mode). T7 — реализация: sidecar lexicon.db read-only (SQLite `mode=ro`), vocabulary_size из metadata без сканирования таблицы; mmap doc_lengths.bin + bisect по записям <II> (файл отсортован), get даёт dict.get-семантику (0 для BM25), файл не материализуется; iter_postings — потоковый varint-декод без списка (read_postings остаётся); Engine.search: pruning `len(doc_scores) > core_max_scored` → nlargest, финальный nlargest ties (score DESC/doc_id ASC), фильтрация всех кандидатов через лёгкий ThreadStore.tags (SELECT doc_id, tags без тел), nodes с телами только финальный top-k, total_hits — число прошедших фильтр (семантика прежняя); Engine.load выбирает lazy при наличии lexicon.db, иначе dict (обратная совместимость; в dit-режиме численно идентично — существующие тесты ядра зелёные без правок). T8 — `Engine.load` full-индекса в lazy-режиме + копия без sidecar в dict + `ThreadStore.tags` (интеграция run_full K=4) + gRPC-контракт без правок.
+2. Формат bin не менялся (побайтно эквивалентно T3 — sidecar только добавляется).
+
+### Результаты тестов/бенчмарка:
+- unit discover 333 (2 ошибки — предсуществующий dockerless-артефакт grpc-venv `test_core_grpc`/`test_core_graph_grpc`, в контейнере зелёные); `tests/unit/test_lazy_core.py` 24 OK; integration 21 OK (3 skip — принятое исключение граф-фикстур), `test_core_full_index` 3 OK.
+- `make benchmark`: dockerless-прогон 2026-12-18 выполнен локально (`python3 -m indexer corpus` → `data/index-benchmark`, `python3 benchmark/evaluate.py --index-dir data/index-benchmark`):
+  **Recall@3 0.9333, Recall@5 0.9333, Recall@10 0.9667 (NFR ≥ 0.75 PASS), MRR@10 1.0000 (NFR ≥ 0.50 PASS)** — совпадает с baseline КТ2, без регрессий.
+  Контейнерный `make benchmark` как гейт не запускался (dockerless-сессия); Numbers идентичны локальному прогону (тот же код/индекс). Формат bin не менялся (T3).
+- Ограничения (зафиксированы §7.6/ADR-015): pruning — только для ≥лимита кандидатов (побайтовая эквивалентность эталону лишь ниже лимита); ETA линейная; WAND — будущая работа; граф-фикстуры — принятое исключение.
+
+## [2026-12-17] — Режим `full` индексатора: параллельные стримящие шарды + sidecar `lexicon.db`; ленивое ядро (спеки) — ветка `feat/full-index-lazy-core`
+
+### Затронутые компоненты и спецификации:
+- `docs/Tech/03-data.md`: п. 1.1 (dict-режим vs sidecar), **новые п. 1.3 (sidecar `lexicon.db`) и п. 1.4 (ленивое ядро)**, п. 4.4 (подкоманда `full`), п. 4.6 (алгоритм full: K=SHARD_COUNT стримящие шарды, `build_state.json`, глобальный граф, k-way слияние, бюджеты пика ~65 ГБ + архив ~30 ГБ, 4–6 ч SSD / 25–30 ч HDD), п. 4.7 (`FULL_WORKERS`, `CORE_MAX_SCORED` — ядро), п. 4.8 (лимит контейнера 12g для full; бюджеты)
+- `docs/Tech/02-running.md` — блок Core: `CORE_MAX_SCORED=2000000`
+- `docs/Service/decisions.md` — **ADR-015 «Ленивое ядро и full-индексация»** (sidecar SQLite-словарь, mmap длин, потоковые постинги, ограниченный аккумулятор, шарды с очисткой; отклонены mmap-бисект по лексикону и WAND на текущую итерацию)
+- `docs/Service/verification.md` — новый §7 «Верификация режима full и ленивого ядра» (+ принятое исключение граф-фикстур 27539308/15478423)
+- Пакет `handoff/full-index-lazy-core/` (README/tasks/prompts — T1–T9)
+- Индексатор: `services/search_engine_indexer/src/indexer/{spimi.py, sampler.py (in_shard), config.py (full_workers), __main__.py (subparser full), full.py (run_full/build_shard/build_state + k-way merging + публикация + очистка), graph_db.py (merge_shard_graphs)}`; `Makefile` (`index-full`, `.PHONY`), `docker-compose.indexer.yml` (`SHARD_COUNT`/`FULL_WORKERS`, `mem_limit: 12g`), `.env.example`
+- Тесты: новые `tests/unit/test_full_mode.py` (T2–T4) + расширения `tests/unit/test_spimi.py` (T3), правки списков артефактов в `tests/unit/test_spimi.py`/`tests/unit/test_pipeline.py` (sidecar), `tests/integration/test_full_e2e.py` (T5: CLI-цикл, эталонный BM25, граф, повторный запуск), `tests/unit/test_indexer_docker.py` (лимит 12g)
+- `services/search_engine_indexer/README.md` — раздел «Full-индексация (КТ3, весь корпус по шардам)»
+- `STATUS.md`
+
+### Суть изменений (волна B: T2–T5; волна A — T1 спеки — отдельным коммитом `daae223`):
+1. **T2 красные тесты full-режима** (`tests/unit/test_full_mode.py`): шардовый отбор `in_shard ≡ thread_hash % K` (разбиение на непересекающиеся шарды без дублей), возобновление по `build_state.json` (несовпадение K/min_score → `ValueError`, а не тихая пересборка), потоковая сборка без файлов шардовых выборок на диск и очистка шардовых node-БД/блоков после публикации, побайтовая эквивалентность слияния блоков разных шардов однопоточной сборке, `lexicon.db` ≡ `read_lexicon(lexicon.bin)` (логическая эквивалентность).
+2. **T3 SPIMI-рефакторинг + sidecar**: `accumulate_blocks(docs, building, block_postings, prefix="") -> (lengths, runs)` и `finalize_index(runs, lengths, building, index_mode, timestamp, source) -> dict`; `build_index`/`run_sample`/`run_corpus` работают через них **без изменения байтов** `lexicon.bin`/`postings.bin`/`doc_lengths.bin` (проверено существующими `test_spimi` эквивалентностями слияния/порядка/блоков). При слиянии пишется `lexicon.db` (SQLite `journal_mode=OFF;synchronous=OFF`, батчи по 5000, commit в конце, `"lexicon.db"` в `INDEX_FILES`, публикация до `metadata.json`); `write_doc_lengths_shard`/`merge_doc_lengths` (k-way по `doc_id`, 8-байт записи без заголовка в шардовых файлах). Детерминизм: `lexicon.db` исключён из побайтного детерминизма.
+3. **T4 подкоманда `full` + параллельные стримящие шарды**: `Config.full_workers` (env `FULL_WORKERS`, default 4, validate ≥1; `SHARD_COUNT` теперь используется, default 64), `python -m indexer full`, `run_full`/`build_shard` (воркер: один потоковый проход `Posts.xml` через `open_member` — 7z или сырой файл — `select_rows` по хешу, разбор в памяти, `build_threads`, шардовая `graph_shard_<r>.db`, блоки `block_s<r>_%06d.run` в общий `.building`, память освобождается; выборки на диск не пишутся), `Pool.imap_unordered`, атомарный `build_state.json` (пишет только главный процесс), `FULL_WORKERS=1` — последовательный fallback, ранний выход при готовых шардах и опубликованном индексе.
+4. **T5 глобальный граф, финальное слияние, публикация, Makefile/compose**: `merge_shard_graphs` (`SCHEMA` + ATTACH шардовых БД по очереди + `INSERT SELECT` потоком, рёбра — один проход `PostLinks.xml` через `build_edges` c проверкой обоих концов, индексы после вставки, шардовые node-БД удаляются вызывающим), k-way слияние длин + `finalize_index` по всем блокам шардов, `metadata.json` `index_mode="full"` (N/avgdl из сумм), `full_manifest.json`, публикация существующим `_publish` (metadata последним; при падении прежний индекс не тронут), после успеха удаляются блоки/шардовые файлы длин/шардовые БД (build_state остаётся). Интеграционный тест на синтетическом мини-дампе (K=4, ~40 постов): `python -m indexer full` → опубликован → эталонный BM25 (тот же расчёт, что `test_indexer_e2e.py`, без ядра) совпадает; граф: рёбра только между валидными, узлы все; повторный запуск с готовым state не пересобирает (return 0, байты индекса те же).
+
+### Результаты тестов/бенчмарка:
+- `python -m unittest discover -s tests/unit -p "test_*.py"` (локально, dockerless): 319 тестов, ошибки 2 — `test_core_grpc`/`test_core_graph_grpc` — **предсуществующий артефакт окружения** (нет `.venv/lib/python3.14/site-packages` с grpcio в этой сессии; в контейнере `make test-unit` они зелёные). Остальные 317 зелёные, включая новые 24 теста full/spimi.
+- `tests/integration`: 18 OK (3 skip — граф-фикстуры 27539308/15478423, принятое исключение; **не правились**), `test_full_e2e.py` 2 OK.
+- `make benchmark`: не запускался в этой сессии (нужен контейнер `search_engine_core` + `data/index-benchmark`; окружение dockerless) — гейты T5/T9 остаются на `make`: unit/integration/benchmark. Формат индекса для sample/corpus не менялся побайтно (T3-тест эквивалентности), метрики baseline не затрагиваются.
+- Принятые ограничения зафиксированы: pruning аккумулятора — только для T7 (волна C, НЕ реализована в этой волне), граф-фикстуры — исключение, WAND — будущая работа (ADR-015).
+
 ## [2026-11-21] — Режим `corpus`: ответ документа в graph.db для RAG; пересборка образа индексатора при запуске
 
 ### Затронутые компоненты и спецификации:

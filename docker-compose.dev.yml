@@ -97,6 +97,7 @@ services:
       - INDEX_DIR=${CORE_INDEX_DIR:-/app/data/index}
       - BM25_K1=${BM25_K1:-1.5}
       - BM25_B=${BM25_B:-0.75}
+      - CORE_MAX_SCORED=${CORE_MAX_SCORED:-2000000}
       - GRPC_PORT=50051
     volumes:
       - ./data/index:/app/data/index:ro

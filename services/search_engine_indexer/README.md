@@ -82,7 +82,41 @@ SO_DUMP_DIR=/путь/к/каталогу/с/архивом make index-sample
 make index-corpus
 ```
 
-Результат `index-sample`: `data/index/` (`lexicon.bin`, `postings.bin`, `doc_lengths.bin`, `metadata.json`, `graph.db`, `sample_manifest.json`) и промежуточная выборка `data/raw/sample/` (`Posts.sample.xml`, `Tags.xml`). Результат `index-corpus`: `data/index-benchmark/`. Параметры выборки (`SAMPLE_DENOM` и др.) задаются в `.env` (см. `.env.example`). Тесты индексатора: `make test-unit`, `tests/integration/test_indexer_e2e.py`.
+Результат `index-sample`: `data/index/` (`lexicon.bin`, `lexicon.db`, `postings.bin`, `doc_lengths.bin`, `metadata.json`, `graph.db`, `sample_manifest.json`) и промежуточная выборка `data/raw/sample/` (`Posts.sample.xml`, `Tags.xml`). Результат `index-corpus`: `data/index-benchmark/`. Параметры выборки (`SAMPLE_DENOM` и др.) задаются в `.env` (см. `.env.example`). Тесты индексатора: `make test-unit`, `tests/integration/test_indexer_e2e.py`.
+
+---
+
+## 3.2. Full-индексация (КТ3, весь корпус по шардам)
+
+Весь корпус (~12 млн валидных тредов, 24 млн вопросов) не помещается в ОЗУ ≤ 4 ГБ. Режим `full`
+(спецификация: `docs/Tech/03-data.md` п. 4.6; ADR-015) повторяет проход `sample` для `K` непересекающихся
+hash-шардов (`thread_hash(id) % K == r`, без расширения соседями) с одним глобальным графом и одним
+финальным слиянием. Шарды стримятся параллельно и **не пишут выборки на диск**; сборка возобновляема
+(`build_state.json` рядом с индексом, `<INDEX_OUTPUT_PATH>/build_state.json`).
+
+```bash
+# Рекомендуемый источник — несолидный 7z на SSD (репак один раз, ~0.5–1.5 ч на 16 потоках):
+#   cd /путь/к/sodump && 7z a -t7z -mx=9 -m0=LZMA2 -mmt=16 -ms=off so-src.7z Posts.xml PostLinks.xml Tags.xml
+#   (-ms=off обязателен: каждый член извлекается независимо). В контейнере 7zz уже есть;
+#   для хост-запуска SEVENZIP_BIN=7z. На хосте: SO_DUMP_DIR=/путь/к/ssd SO_DUMP_FILE=so-src.7z
+SO_DUMP_DIR=/путь/к/ssd SO_DUMP_FILE=so-src.7z FULL_WORKERS=4 make index-full
+```
+
+- **Команда:** `python -m indexer full` (в контейнере — `make index-full`).
+- **Окружение:** `SHARD_COUNT=${SHARD_COUNT:-64}` (K), `FULL_WORKERS=${FULL_WORKERS:-4}` (4 воркера ≈ 7 ГБ RAM,
+  6 ≈ 10 ГБ; `FULL_WORKERS=1` — последовательный fallback без Pool), `SPIMI_BLOCK_POSTINGS` (порог блока, 2M),
+  `SAMPLE_MIN_SCORE` (фильтр валидности тредов), `SO_DUMP_DIR`/`SO_DUMP_FILE` (или сырые XML в `RAW_DATA_PATH`).
+- **Диск:** пик сборки ~65 ГБ (блоки ~7 ГБ + шардовые node-БД ~25 ГБ + итог ~33 ГБ, с очисткой по ходу) +
+  7z-архив ~30 ГБ ≈ 95 ГБ; на NVMe 117 ГБ свободно — влезает (без очистки шардовых node-БД — не влезает).
+- **Время:** SSD + 7z + 4–6 воркеров ≈ 4–6 ч (отбор+токенизация+блоки ~1–1.5 ч, слияние ~2–3 ч, граф ~1 ч);
+  HDD без параллелизма ≈ 25–30 ч.
+- **RAM:** контейнерный `mem_limit: 12g` для full (sample/corpus укладываются в 4 ГБ — п. 4.8).
+- **Доставка на прод:** `scp -r data/index root@VM-624543:~/Errorium/data/` + `docker restart errorium_search_core`
+  (core читает индекс только при старте; sidecar `lexicon.db` включает ленивое ядро — волна C, T6–T8).
+- **Верификация:** `make test-unit` (319), `make test-integration` (граф-фикстуры 27539308/15478423 —
+  принятое исключение, не чинится), `make benchmark` (Recall@k/MRR не хуже baseline, корпус `data/index-benchmark`).
+
+---
 
 ---
 

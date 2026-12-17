@@ -2,7 +2,7 @@
 
 export PATH := $(HOME)/go/bin:$(CURDIR)/.venv/bin:$(PATH)
 
-.PHONY: help up down build proto test-unit test-integration test benchmark index-sample index-corpus dev dev-docker dev-down ghcr-build-push ghcr-deploy
+.PHONY: help up down build proto test-unit test-integration test benchmark index-sample index-full index-corpus dev dev-docker dev-down ghcr-build-push ghcr-deploy
 
 GHCR_OWNER ?= soskiiit
 IMAGE_TAG ?= develop
@@ -84,6 +84,10 @@ INDEXER_RUN = docker compose -f docker-compose.indexer.yml run --build --rm
 index-sample:
 	@mkdir -p data/raw data/index data/dump
 	$(INDEXER_RUN) indexer sample
+
+index-full:
+	@mkdir -p data/raw data/index data/dump
+	$(INDEXER_RUN) indexer full
 
 index-corpus:
 	@mkdir -p data/index-benchmark data/dump

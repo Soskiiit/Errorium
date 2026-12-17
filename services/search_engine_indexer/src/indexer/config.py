@@ -27,6 +27,7 @@ class Config:
     spimi_block_postings: int
     sevenzip_bin: str
     shard_count: int
+    full_workers: int
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Config":
@@ -43,6 +44,7 @@ class Config:
             spimi_block_postings=_int(env, "SPIMI_BLOCK_POSTINGS", 2_000_000),
             sevenzip_bin=env.get("SEVENZIP_BIN") or "7zz",
             shard_count=_int(env, "SHARD_COUNT", 64),
+            full_workers=_int(env, "FULL_WORKERS", 4),
         )
         cfg.validate()
         return cfg
@@ -58,3 +60,5 @@ class Config:
             raise ValueError("SPIMI_BLOCK_POSTINGS должен быть >= 1")
         if self.shard_count < 1:
             raise ValueError("SHARD_COUNT должен быть >= 1")
+        if self.full_workers < 1:
+            raise ValueError("FULL_WORKERS должен быть >= 1")

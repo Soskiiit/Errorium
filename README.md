@@ -138,6 +138,30 @@ make up
 make down
 ```
 
+### Full-индексация всего дампа Stack Overflow (КТ3, `feat/full-index-lazy-core`)
+
+Режим `full` индексатора (`docs/Tech/03-data.md` п. 4.6, `services/search_engine_indexer/README.md` §3.2): весь корпус по 64 hash-шардам
+без выборок на диск, параллельные стримящие воркеры, sidecar `lexicon.db` (ленивое ядро), глобальный граф одним проходом
+`PostLinks.xml`, возобновление по `build_state.json`. Прогресс по шардам — в лог (процент/ETA линейные).
+
+```bash
+# Репак дампа в несолидный 7z на SSD (один раз, -ms=off обязателен):
+#   cd /путь/к/sodump && 7z a -t7z -mx=9 -m0=LZMA2 -mmt=16 -ms=off so-src.7z Posts.xml PostLinks.xml Tags.xml
+SO_DUMP_DIR=/путь/к/ssd SO_DUMP_FILE=so-src.7z FULL_WORKERS=4 make index-full
+# хост-запуск (вне контейнера; полный путь к архиву, 7z на хосте):
+#   PYTHONPATH=services/search_engine_indexer/src SEVENZIP_BIN=7z SO_DUMP_ARCHIVE=/путь/so-src.7z \
+#     INDEX_OUTPUT_PATH=data/index FULL_WORKERS=4 python3 -m indexer full
+# доставка на прод: scp -r data/index root@VM-624543:~/Errorium/data/ && docker restart errorium_search_core
+```
+
+Требования: ~95 ГБ свободно на SSD с архивом, 16 ГБ RAM, ноутбук на зарядке (от простоя не засыпает). Оценки: SSD+7z+4–6 воркеров
+≈ 4–6 ч (HDD без параллелизма ≈ 25–30 ч). На машине сессии: 65 ГБ solid-архив `/home/archi/Downloads/stackoverflow.com.7z`,
+111 ГБ свободно, job в фоне (12/64 шардов на момент последнего прогона гейтов; состояние — `data/index-full.log`,
+`data/index/build_state.json`).
+
+Гейты: `make test-unit` (в контейнере; в dockerless-сессии 2 grpc-теста — артефакт отсутствия `.venv` grpcio), `make test-integration`
+(3 skip — принятое исключение граф-фикстур 27539308/15478423), `make benchmark` (Recall@10 ≥ 0.75, MRR@10 ≥ 0.50).
+
 ---
 
 ## Разработка и тестирование

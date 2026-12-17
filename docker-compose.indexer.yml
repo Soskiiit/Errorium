@@ -6,7 +6,7 @@ services:
     build:
       context: ./services/search_engine_indexer
       dockerfile: Dockerfile
-    mem_limit: 4g   # бюджет индексатора из docs/Tech/03-data.md, п. 4.8
+    mem_limit: 12g # бюджет индексатора из docs/Tech/03-data.md, п. 4.8 (full: до 12 ГБ; sample/corpus укладываются в 4 ГБ)
     volumes:
       - ./data:/app/data
       - ./benchmark:/app/benchmark:ro
@@ -22,3 +22,5 @@ services:
       - SAMPLE_MIN_SCORE=${SAMPLE_MIN_SCORE:-1}
       - GRAPH_MAX_NEIGHBORS=${GRAPH_MAX_NEIGHBORS:-20}
       - SPIMI_BLOCK_POSTINGS=${SPIMI_BLOCK_POSTINGS:-2000000}
+      - SHARD_COUNT=${SHARD_COUNT:-64} # режим full: K шардов (п. 4.6)
+      - FULL_WORKERS=${FULL_WORKERS:-4} # режим full: параллельные стримящие воркеры (п. 4.6)
