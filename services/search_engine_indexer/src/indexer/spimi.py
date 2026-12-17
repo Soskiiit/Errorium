@@ -27,13 +27,14 @@ from .index_format import (
     POSTINGS_MAGIC,
     decode_postings,
     encode_postings,
+    read_lexicon,
 )
 from .tokenizer import TOKENIZER_VERSION
 
 DEFAULT_BLOCK_POSTINGS = 2_000_000
 MAX_DOC_ID = 0xFFFFFFFF
 BUILDING_DIR = ".building"
-INDEX_FILES = ("lexicon.bin", "postings.bin", "doc_lengths.bin")
+INDEX_FILES = ("lexicon.bin", "postings.bin", "doc_lengths.bin", "lexicon.db")
 METADATA_FILE = "metadata.json"
 
 _RUN_HEAD = struct.Struct("<H")
@@ -109,14 +110,23 @@ def build_index(docs: Iterable[Tuple[int, Sequence[str]]], out_dir: str, *,
         shutil.rmtree(building)
     os.makedirs(building)
     try:
-        meta = _build(docs, building, index_mode, block_postings, timestamp, source, stats)
+        lengths, runs = accumulate_blocks(docs, building, block_postings)
+        if stats is not None:
+            stats["blocks"] = len(runs)
+        meta = finalize_index(runs, lengths, building, index_mode, timestamp, source)
         _publish(building, out_dir, meta, extra_files)
         return meta
     finally:
         shutil.rmtree(building, ignore_errors=True)
 
 
-def _build(docs, building, index_mode, block_postings, timestamp, source, stats) -> dict:
+def accumulate_blocks(docs, building, block_postings, prefix=""):
+    """Накапливает SPIMI-блоки в ``building``, возвращает ``(lengths, runs)`` (п. 1.2, T3).
+
+    ``lengths`` — ``{doc_id: длина в токенах}``, ``runs`` — пути блоков
+    ``block_{prefix}%06d.run`` (шардовые блоки: ``block_s0_000000.run`` и т.п.). Ничего не
+    публикует и не пишет бинарные файлы индекса — только блоки. Пустой поток → ``({}, [])``.
+    """
     lengths: Dict[int, int] = {}
     block: Dict[bytes, List[Tuple[int, int]]] = {}
     block_size = 0
@@ -126,7 +136,7 @@ def _build(docs, building, index_mode, block_postings, timestamp, source, stats)
         nonlocal block, block_size
         if not block:
             return
-        path = os.path.join(building, f"block_{len(runs):06d}.run")
+        path = os.path.join(building, f"block_{prefix}{len(runs):06d}.run")
         _write_run(path, block)
         runs.append(path)
         block, block_size = {}, 0
@@ -146,11 +156,19 @@ def _build(docs, building, index_mode, block_postings, timestamp, source, stats)
         if block_size >= block_postings:
             flush()
     flush()
-    if stats is not None:
-        stats["blocks"] = len(runs)
+    return lengths, runs
 
+
+def finalize_index(runs, lengths, building, index_mode, timestamp, source) -> dict:
+    """Слияние блоков + бинарные файлы + sidecar ``lexicon.db`` + metadata (в ``building``) (T3).
+
+    Постинги одного терма из разных блоков/шардов склеиваются по возрастанию ``doc_id``;
+    порядок ``runs`` не влияет на байты результата (k-way слияние по терму). Возвращает
+    содержимое ``metadata.json``. ``lengths`` может быть пустым (пустой шард/корпус).
+    """
     vocabulary = _write_postings_and_lexicon(runs, building)
     _write_doc_lengths(lengths, building)
+    _write_lexicon_db(building)
 
     total_tokens = sum(lengths.values())
     n = len(lengths)
@@ -165,6 +183,100 @@ def _build(docs, building, index_mode, block_postings, timestamp, source, stats)
         "build_timestamp": int(time.time()) if timestamp is None else int(timestamp),
         "source": dict(source or {}),
     }
+
+
+def write_doc_lengths_shard(path: str, lengths: Dict[int, int]) -> None:
+    """Шардовый файл длин: только отсортированные записи ``<II`` (8 байт, без заголовка) (п. 1.2, T4).
+
+    Пустой ``lengths`` — файл не пишется: шард без документов не создаёт артефакта.
+    """
+    if not lengths:
+        return
+    with open(path, "wb", buffering=1 << 20) as f:
+        for doc_id in sorted(lengths):
+            f.write(struct.pack("<II", doc_id, lengths[doc_id]))
+
+
+def merge_doc_lengths(shard_paths, out_path) -> dict:
+    """k-way слияние шардовых файлов длин в ``doc_lengths.bin`` (п. 4.6 шаг 5).
+
+    Шардовые файлы уже отсортированы по ``doc_id`` (``write_doc_lengths_shard``).
+    Возвращает расчётные ``num_documents``/``total_tokens``/``avg_doc_length`` для metadata.
+    """
+    files = []
+    for path in shard_paths:
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            files.append(open(path, "rb", buffering=1 << 20))
+
+    def records(f):
+        data = f.read()
+        return (struct.unpack_from("<II", data, off) for off in range(0, len(data), 8))
+
+    merged = heapq.merge(*(records(f) for f in files), key=lambda r: r[0]) if files else iter(())
+    count = 0
+    total = 0
+    with open(out_path, "wb", buffering=1 << 20) as out:
+        out.write(DOC_LENGTHS_HEADER.pack(DOC_LENGTHS_MAGIC, FORMAT_VERSION, 0))
+        for doc_id, length in merged:
+            out.write(struct.pack("<II", doc_id, length))
+            count += 1
+            total += length
+    for f in files:
+        f.close()
+    avg = total / count if count else 0.0
+    if count:
+        with open(out_path, "r+b", buffering=1 << 20) as out:
+            out.seek(8)
+            out.write(struct.pack("<I", count))
+    return {"num_documents": count, "total_tokens": total, "avg_doc_length": avg}
+
+
+def _write_lexicon_db(building: str) -> None:
+    """Sidecar ``lexicon.db``: логически эквивалентен ``lexicon.bin`` (п. 1.3, T3).
+
+    SQLite read-friendly: ``journal_mode=OFF``, ``synchronous=OFF``, вставка батчами по
+    5000, commit в конце слияния. В побайтный детерминизм не входит (проверяется
+    логическая эквивалентность словарю в тестах T3/T6).
+    """
+    import sqlite3
+
+    lexicon_path = os.path.join(building, "lexicon.bin")
+    if not os.path.isfile(lexicon_path):
+        return
+    lexicon = read_lexicon(lexicon_path)
+    db_path = os.path.join(building, "lexicon.db")
+    tmp = db_path + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    conn = sqlite3.connect(tmp)
+    try:
+        conn.execute("PRAGMA journal_mode = OFF")
+        conn.execute("PRAGMA synchronous = OFF")
+        conn.execute("CREATE TABLE lexicon (term TEXT PRIMARY KEY, df INTEGER NOT NULL, "
+                     "offset INTEGER NOT NULL, length INTEGER NOT NULL)")
+        batch = []
+        for term, entry in lexicon.items():
+            batch.append((term, entry.df, entry.offset, entry.length))
+            if len(batch) >= 5000:
+                conn.executemany("INSERT INTO lexicon VALUES (?,?,?,?)", batch)
+                batch = []
+        if batch:
+            conn.executemany("INSERT INTO lexicon VALUES (?,?,?,?)", batch)
+        conn.commit()
+        conn.close()
+        os.replace(tmp, db_path)
+    except BaseException:
+        conn.close()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _write_doc_lengths(lengths: Dict[int, int], building: str) -> None:
+    with open(os.path.join(building, "doc_lengths.bin"), "wb", buffering=1 << 20) as f:
+        f.write(DOC_LENGTHS_HEADER.pack(DOC_LENGTHS_MAGIC, FORMAT_VERSION, len(lengths)))
+        for doc_id in sorted(lengths):
+            f.write(struct.pack("<II", doc_id, lengths[doc_id]))
 
 
 def _write_postings_and_lexicon(runs: Sequence[str], building: str) -> int:
@@ -184,13 +296,6 @@ def _write_postings_and_lexicon(runs: Sequence[str], building: str) -> int:
         lf.seek(0)
         lf.write(LEXICON_HEADER.pack(LEXICON_MAGIC, FORMAT_VERSION, vocab))
     return vocab
-
-
-def _write_doc_lengths(lengths: Dict[int, int], building: str) -> None:
-    with open(os.path.join(building, "doc_lengths.bin"), "wb", buffering=1 << 20) as f:
-        f.write(DOC_LENGTHS_HEADER.pack(DOC_LENGTHS_MAGIC, FORMAT_VERSION, len(lengths)))
-        for doc_id in sorted(lengths):
-            f.write(struct.pack("<II", doc_id, lengths[doc_id]))
 
 
 def _publish(building: str, out_dir: str, meta: dict, extra_files: Dict[str, str]) -> None:

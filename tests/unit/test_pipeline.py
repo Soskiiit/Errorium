@@ -208,7 +208,7 @@ class TestRunSample(FixtureCase):
     def test_publishes_all_artifacts(self):
         cfg, _ = self.run_sample()
         self.assertEqual(sorted(os.listdir(self.index_dir(cfg))),
-                         ["doc_lengths.bin", "graph.db", "lexicon.bin", "metadata.json",
+                         ["doc_lengths.bin", "graph.db", "lexicon.bin", "lexicon.db", "metadata.json",
                           "postings.bin", "sample_manifest.json"])
 
     def test_only_valid_threads_indexed(self):
@@ -380,7 +380,8 @@ class TestRunCorpus(FixtureCase):
         for term in ("nullpointerexception", "null", "list", "string", "os.path.join", "c++", "docker-compose"):
             self.assertIn(term, lex, term)
         self.assertEqual(sorted(os.listdir(d)),
-                         ["doc_lengths.bin", "graph.db", "lexicon.bin", "metadata.json", "postings.bin"])
+                         ["doc_lengths.bin", "graph.db", "lexicon.bin", "lexicon.db", "metadata.json",
+                          "postings.bin"])
 
     def test_text_is_plain_not_html_cleaned(self):
         cfg = self.cfg(self.write_corpus([{"doc_id": 1, "text": "List<String> x"}]))

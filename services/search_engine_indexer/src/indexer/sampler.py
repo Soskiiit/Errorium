@@ -42,6 +42,16 @@ def in_sample(thread_id: int, denom: int, residue: int = 0) -> bool:
     return thread_hash(thread_id) % denom == residue
 
 
+def in_shard(thread_id: int, shard_count: int, shard: int) -> bool:
+    """Входит ли тред в шард ``shard`` из ``shard_count`` (п. 4.6, T2/T4).
+
+    Тот же хеш Кнута, что у ``in_sample``; шарды не пересекаются и без расширения соседями.
+    """
+    if not 0 <= shard < shard_count:
+        raise ValueError(f"shard должен лежать в [0, shard_count), получено {shard} при shard_count={shard_count}")
+    return thread_hash(thread_id) % shard_count == shard
+
+
 # ------------------------------------------------------------------------ чтение
 
 def iter_lines(stream: Iterable[bytes]) -> Iterator[str]:

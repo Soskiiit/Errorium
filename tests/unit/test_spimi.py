@@ -23,7 +23,7 @@ DOCS = [
     (20, ["null", "exception"]),
     (30, ["error"]),
 ]
-INDEX_FILES = ("lexicon.bin", "postings.bin", "doc_lengths.bin", "metadata.json")
+INDEX_FILES = ("lexicon.bin", "postings.bin", "doc_lengths.bin", "metadata.json", "lexicon.db")
 
 
 def read_bytes(directory, name):
