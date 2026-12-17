@@ -124,6 +124,15 @@ def _shard_job(job: Tuple[int, Config, str, int]) -> Tuple[int, Dict[str, int]]:
     return build_shard(*job)
 
 
+def _elapsed(started: float) -> str:
+    return f"{time.time() - started:.0f}s"
+
+
+def _shard_done_log(started: float, shard: int, k: int, c: Dict[str, int], ready: int) -> str:
+    return (f"[full] +{_elapsed(started)} шард {shard}/{k} готов: документов {c['docs']}, "
+            f"токенов {c['tokens']}, блоков {c['blocks']} (всего готово {ready}/{k})")
+
+
 def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[int] = None) -> dict:
     """Собирает full-индекс (п. 4.6) и публикует его в ``INDEX_OUTPUT_PATH``. Возвращает манифест."""
     started = time.time()
@@ -165,18 +174,20 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
             shard, c = build_shard(*job)
             counts[shard] = c
             done.add(shard)
+            log(_shard_done_log(started, shard, K, c, len(done)))
             _atomic_write_json(state_path, _state_doc(cfg, done))
     else:
         with Pool(processes=workers) as pool:
             for shard, c in pool.imap_unordered(_shard_job, jobs):
                 counts[shard] = c
                 done.add(shard)
-                _atomic_write_json(state_path, _state_doc(cfg, done))  # только главный процесс
+                log(_shard_done_log(started, shard, K, c, len(done)))  # только главный процесс
+                _atomic_write_json(state_path, _state_doc(cfg, done))
 
     total_docs = sum(c["docs"] for c in counts.values())
     total_tokens = sum(c["tokens"] for c in counts.values())
     total_blocks = sum(c["blocks"] for c in counts.values())
-    log(f"[full] шарды собраны: документов {total_docs}, токенов {total_tokens}, блоков {total_blocks}")
+    log(f"[full] шаг 1/3: шарды готовы — документов {total_docs}, токенов {total_tokens}, блоков {total_blocks}")
 
     # --- валидные doc_id: стриминг из шардовых node-БД (множество в главном процессе)
     shard_dbs = sorted(glob.glob(os.path.join(building, "graph_shard_*.db")))
@@ -190,22 +201,26 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
             conn.close()
     log(f"[full] валидных doc_id: {len(valid_ids)}")
 
-    # --- глобальный граф: один проход PostLinks.xml, рёбра только между валидными
+    log(f"[full] шаг 2/3: глобальный graph.db — узлов {len(valid_ids)}, рёбер из PostLinks.xml (поток, оба конца валидны)")
     with open_member(cfg, "PostLinks.xml") as stream:
         raw_links = (parse_link_row(line) for line in iter_lines(stream))
         links = (l for l in raw_links if l is not None)
         edges = build_edges(links, valid_ids)
-    log(f"[full] рёбер графа (оба конца валидны): {len(edges)}")
+    log(f"[full] шаг 2/3 готов: рёбер графа {len(edges)}")
 
     global_graph = os.path.join(building, "graph.db")
     graph_counts = merge_shard_graphs(global_graph, shard_dbs, edges, valid_ids)
+    log(f"[full] шаг 2/3: graph.db слит из {len(shard_dbs)} шардовых БД, узлов {graph_counts['nodes']}")
 
     # --- финальное слияние блоков всех шардов + длин (k-way)
+    log("[full] шаг 3/3: k-way слияние блоков всех шардов и длин -> lexicon.bin/postings.bin/doc_lengths.bin + lexicon.db")
     runs = sorted(glob.glob(os.path.join(building, "block_s*_*.run")))
     shard_len_files = sorted(glob.glob(os.path.join(building, "doc_lengths_shard_*.bin")))
     merged_counts: Dict[str, int] = {"num_documents": len(valid_ids), "total_tokens": total_tokens, "avg_doc_length": 0.0}
     if shard_len_files:
         merged_counts = merge_doc_lengths(shard_len_files, os.path.join(building, "doc_lengths.bin"))
+    log(f"[full] шаг 3/3: длин слито {merged_counts['num_documents']} документов, {merged_counts['total_tokens']} токенов, "
+        f"средняя {merged_counts['avg_doc_length']:.1f}")
     lengths = read_doc_lengths(os.path.join(building, "doc_lengths.bin")) if os.path.isfile(
         os.path.join(building, "doc_lengths.bin")) else {}
 
