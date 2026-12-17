@@ -260,5 +260,43 @@ class TestIndexLoadModeSwitch(unittest.TestCase):
             self.assertEqual(lazy.search(query, top_k=10).total_hits, ddict.search(query, top_k=10).total_hits, query)
 
 
+class TestLazyConcurrentSearch(unittest.TestCase):
+    """Регрессия: gRPC-сервер ядра — ThreadPoolExecutor(max_workers=10), один Engine на всех.
+
+    LazyLexicon обязан переживать конкурентные lookup из рабочих потоков
+    (sqlite3 check_same_thread): до фикса — ProgrammingError на непрогретом терме.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = self._tmp.name
+        self.build_dir = os.path.join(self.root, "index")
+        build_index(DOCS, self.build_dir, index_mode="full", timestamp=1700000000, source={"mode": "full"})
+        _write_fixture_graph(self.build_dir, DOCS)
+        self.dict_dir = os.path.join(self.root, "index_dict")
+        shutil.copytree(self.build_dir, self.dict_dir)
+        os.remove(os.path.join(self.dict_dir, "lexicon.db"))
+
+    def test_concurrent_search_matches_dict_reference(self):
+        from concurrent.futures import ThreadPoolExecutor
+        lazy = Engine.load(self.build_dir)
+        self.assertEqual(lazy.index.mode, "lazy")
+        reference = Engine.load(self.dict_dir)
+        queries = ["alpha beta gamma", "rarebit", "common delta epsilon",
+                   "zeta eta theta", "nu xi omicron pi", "alpha", "common rarebit",
+                   "beta delta sigma", "phi chi psi omega", "epsilon gamma"]
+        expected = {q: ([(h.doc_id, round(h.score, 9)) for h in reference.search(q, top_k=10).hits],
+                        reference.search(q, top_k=10).total_hits) for q in queries}
+
+        def run(q):
+            res = lazy.search(q, top_k=10)
+            return q, ([(h.doc_id, round(h.score, 9)) for h in res.hits], res.total_hits)
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            for q, got in pool.map(run, queries * 3):
+                self.assertEqual(got, expected[q], q)
+
+
 if __name__ == "__main__":
     unittest.main()

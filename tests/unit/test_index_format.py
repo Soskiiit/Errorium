@@ -14,6 +14,16 @@ from indexer.index_format import (  # noqa: E402
 )
 
 
+class TestIterPostingsAnnotations(unittest.TestCase):
+    def test_annotations_evaluable_on_eager_python(self):
+        # Контейнеры — Python 3.13, где аннотации вычисляются при определении функции;
+        # на хостовом 3.14 (PEP 649, ленивые аннотации) пропущенный импорт виден только через get_type_hints.
+        import typing
+        from indexer import index_format
+        hints = typing.get_type_hints(index_format.iter_postings)
+        self.assertIn("return", hints)
+
+
 class TestVarint(unittest.TestCase):
     def test_known_encodings(self):
         self.assertEqual(encode_varint(0), b"\x00")

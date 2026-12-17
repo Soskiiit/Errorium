@@ -1,5 +1,25 @@
 # CHANGE_HISTORY.md — История изменений проекта Errorium
 
+## [2026-12-18] — Фиксы ревью итерации 3: конкурентность ленивого ядра, импорт Python 3.13, guard возобновления, CORE_MAX_SCORED в compose
+
+### Затронутые компоненты и спецификации:
+- `services/search_engine_indexer/src/indexer/index_format.py` (импорт `Iterator`), `services/search_engine_core/src/core/lazy.py` (`LazyLexicon`: `check_same_thread=False` + лок), `services/search_engine_indexer/src/indexer/full.py` (guard возобновления до `makedirs`), `docker-compose.yml`, `docker-compose.dev.yml` (проброс `CORE_MAX_SCORED`)
+- Тесты: `tests/unit/test_index_format.py` (+1: вычислимость аннотаций `iter_postings`), `tests/unit/test_lazy_core.py` (+1: конкурентный поиск из пула потоков), `tests/unit/test_full_mode.py` (+1: возобновление без артефактов → ошибка)
+- `docs/Tech/03-data.md` п. 1.4 / ADR-015 — уточнение реализации (потокобезопасный `LazyLexicon`); формат индекса и схема sidecar не менялись
+
+### Суть изменений:
+1. **Импорт `Iterator` (критично для контейнеров):** `iter_postings` (T7) использовал `Iterator` в аннотации без импорта. Хостовый Python 3.14 (PEP 649, ленивые аннотации) маскировал `NameError`, а контейнеры на Python 3.13 падали при импорте индексатора/ядра — `make index-full` и `make benchmark` в контейнере не работали. Регрессионный тест через `typing.get_type_hints` (принудительно вычисляет аннотации и на 3.14).
+2. **Потокобезопасность `LazyLexicon` (критично для gRPC):** одно SQLite-соединение с `check_same_thread=True` при сервере `ThreadPoolExecutor(max_workers=10)` — конкурентные поиски в ленивом режиме падали с `ProgrammingError` (воспроизведено пулом потоков; ни один существующий тест не покрывал этот путь). Фикс: `check_same_thread=False` + `threading.Lock` вокруг lookup и LRU-кэша; регрессионный тест — 10 потоков × 30 поисков против dict-эталона.
+3. **Мёртвый guard в `run_full`:** `os.makedirs(.building)` выполнялся до проверки наличия артефактов, поэтому при state «все шарды готовы» и утраченных артефактах тихо публиковался пустой индекс. Проверка перенесена до `makedirs` и смотрит на блоки/шардовые node-БД; регрессионный тест.
+4. **Проброс `CORE_MAX_SCORED`:** переменная была в `.env.example`, но не передавалась в контейнер ядра (тот же класс дыры, что ADR-013). Добавлена в `docker-compose.yml` и `docker-compose.dev.yml` (`${CORE_MAX_SCORED:-2000000}`).
+
+### Результаты тестов/бенчмарка:
+- Регрессионные тесты красные до фиксов (NameError / ProgrammingError / пустая публикация), зелёные после.
+- `make test-unit`: 336 тестов, 2 ошибки — предсуществующий артефакт окружения хоста (нет grpcio/.venv: `test_core_grpc`/`test_core_graph_grpc`); в контейнере ядра эти 22 теста прогнаны — OK.
+- `make test-integration`: 21 OK (3 skip — принятое исключение граф-фикстур 27539308/15478423, не правились).
+- `make benchmark` (контейнер ядра, Python 3.13, ленивый режим): **Recall@3 0.9333, Recall@5 0.9333, Recall@10 0.9667 (NFR PASS), MRR@10 1.0000 (NFR PASS)** — совпадает с baseline КТ2, регрессий нет. На этой машине `make benchmark` требует `.env` (`POSTGRES_PASSWORD`/`GARAGE_SECRET_KEY` для интерполяции compose); прогон выполнен с dummy-значениями только для интерполяции, файлы не менялись.
+- Формат индекса не менялся (`FORMAT_VERSION=1`, схема `lexicon.db` та же) — строящийся full-индекс сервируется после фиксов без пересборки.
+
 ## [2026-12-18] — Волна C: ленивое ядро (T6–T8) + числа гейтов dockerless-сессии
 
 ### Затронутые компоненты и спецификации:

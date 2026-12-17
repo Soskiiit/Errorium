@@ -20,6 +20,7 @@ import mmap
 import os
 import sqlite3
 import struct
+import threading
 from collections import OrderedDict
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -34,7 +35,9 @@ class LazyLexicon:
     """SQLite-словарь sidecar ``lexicon.db`` с точечным lookup по терму (п. 1.4, T7).
 
     ``len()``/``vocabulary_size`` берутся из метаданных (не из таблицы — таблица счётчик не хранит).
-    Не потокобезопасен (ядро однопоточно на запрос); ``close()`` закрывает соединение.
+    Потокобезопасен: gRPC-сервер ядра работает в пуле потоков (один Engine на всех), поэтому
+    соединение открывается с ``check_same_thread=False``, а lookup и LRU-кэш защищены локом.
+    ``close()`` закрывает соединение.
     """
 
     def __init__(self, db_path: str, vocabulary_size: int, hot_cache_max: int = _MAX_HOT_CACHE) -> None:
@@ -45,22 +48,25 @@ class LazyLexicon:
         self._db_path = db_path
         self._vocabulary_size = vocabulary_size
         self._hot_cache_max = max(0, hot_cache_max)
-        self._conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True)
+        self._conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True,
+                                     check_same_thread=False)
+        self._lock = threading.Lock()
         self._hot_cache: "OrderedDict[str, Optional[LexiconEntry]]" = OrderedDict()
 
     def get(self, term: str, default=None) -> Optional[LexiconEntry]:
-        cached = self._hot_cache.get(term, _MISSING)
-        if cached is not _MISSING:
+        with self._lock:
+            cached = self._hot_cache.get(term, _MISSING)
+            if cached is not _MISSING:
+                if self._hot_cache_max:
+                    self._hot_cache.move_to_end(term)
+                return cached
+            row = self._conn.execute("SELECT df, offset, length FROM lexicon WHERE term = ?", (term,)).fetchone()
+            entry = LexiconEntry(*row) if row is not None else default
             if self._hot_cache_max:
-                self._hot_cache.move_to_end(term)
-            return cached
-        row = self._conn.execute("SELECT df, offset, length FROM lexicon WHERE term = ?", (term,)).fetchone()
-        entry = LexiconEntry(*row) if row is not None else default
-        if self._hot_cache_max:
-            self._hot_cache[term] = entry
-            if len(self._hot_cache) > self._hot_cache_max:
-                self._hot_cache.popitem(last=False)
-        return entry
+                self._hot_cache[term] = entry
+                if len(self._hot_cache) > self._hot_cache_max:
+                    self._hot_cache.popitem(last=False)
+            return entry
 
     def __getitem__(self, term: str) -> LexiconEntry:
         entry = self.get(term)
@@ -76,9 +82,10 @@ class LazyLexicon:
         return self._vocabulary_size
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def __del__(self):
         self.close()

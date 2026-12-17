@@ -5,7 +5,7 @@ little-endian; ``varint`` — LEB128 (7 бит данных на байт, мл�
 старший бит = «есть следующий байт»). Только стандартная библиотека (ADR-008).
 """
 import struct
-from typing import Dict, List, NamedTuple, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Sequence, Tuple
 
 FORMAT_VERSION = 1
 

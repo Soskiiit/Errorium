@@ -167,14 +167,16 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
             pass  # повреждён — пересобираем
 
     building = os.path.join(out_dir, BUILDING_DIR)
-    os.makedirs(building, exist_ok=True)
-
     todo = [r for r in range(K) if r not in done]
-    if not todo and not os.path.isdir(building):
+    # Guard до makedirs: state «все шарды готовы», но артефакты утрачены и индекс не
+    # опубликован → ошибка, а не тихая публикация пустого индекса из нуля блоков.
+    if not todo and not glob.glob(os.path.join(building, "block_s*_*.run")) \
+            and not glob.glob(os.path.join(building, "graph_shard_*.db")):
         raise ValueError(
             "shards done but .building артефакты отсутствуют и индекс не опубликован: "
             "удалите build_state.json для полной пересборки"
         )
+    os.makedirs(building, exist_ok=True)
     log(f"[full] шардов K={K}, воркеров FULL_WORKERS={workers}, готовых: {len(done)}, в работе: {len(todo)}")
 
     jobs = [(r, cfg, building, cfg.spimi_block_postings) for r in todo]

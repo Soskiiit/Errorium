@@ -295,6 +295,19 @@ class TestFullEndToEnd(unittest.TestCase):
         self.assertEqual(leftover, [], leftover)
         self.assertIn("build_state.json", os.listdir(index_dir))
 
+    def test_resume_without_artifacts_errors_not_empty_publish(self):
+        # Регрессия: state «все шарды готовы», но артефакты сборки утрачены и индекс
+        # не опубликован → ошибка, а не тихая публикация пустого индекса.
+        index_dir = os.path.join(self.root, "index")
+        self._run(index_dir)
+        os.remove(os.path.join(index_dir, "metadata.json"))
+        os.remove(os.path.join(index_dir, "full_manifest.json"))
+        import shutil
+        shutil.rmtree(os.path.join(index_dir, ".building"), ignore_errors=True)
+        with self.assertRaises(ValueError):
+            self._run(index_dir)
+        self.assertFalse(os.path.exists(os.path.join(index_dir, "metadata.json")))
+
     def test_global_graph_nodes_and_edges_only_valid(self):
         index_dir = os.path.join(self.root, "index")
         self._run(index_dir)
