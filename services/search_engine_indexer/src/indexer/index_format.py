@@ -141,3 +141,29 @@ def read_postings(path: str, entry: LexiconEntry) -> List[Tuple[int, int]]:
     if len(blob) != entry.length:
         raise ValueError("postings.bin: список выходит за пределы файла")
     return decode_postings(blob, entry.df)
+
+
+def iter_postings(path: str, entry: LexiconEntry) -> Iterator[Tuple[int, int]]:
+    """Потоковый генератор пар ``(doc_id, tf)`` из ``postings.bin`` (п. 1.4, T6/T7).
+
+    Не материализует список: декодит varint-дельты по мере чтения (``decode_varint``).
+    Совместим по парам и порядку с ``read_postings`` (эквивалентность — тест T6);
+    ``read_postings`` остаётся для обратной совместимости.
+    """
+    with open(path, "rb") as f:
+        head = f.read(POSTINGS_HEADER.size)
+        magic, version = POSTINGS_HEADER.unpack(head)
+        _check_header(magic, version, POSTINGS_MAGIC, "postings.bin")
+        f.seek(entry.offset)
+        blob = f.read(entry.length)
+    if len(blob) != entry.length:
+        raise ValueError("postings.bin: список выходит за пределы файла")
+    pos = 0
+    doc_id = 0
+    for _ in range(entry.df):
+        delta, pos = decode_varint(blob, pos)
+        tf, pos = decode_varint(blob, pos)
+        doc_id += delta
+        yield doc_id, tf
+
+
