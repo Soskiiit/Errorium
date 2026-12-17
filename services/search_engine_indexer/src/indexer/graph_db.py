@@ -119,6 +119,56 @@ def _node_row(n: GraphNode) -> tuple:
             n.best_answer_body, n.accepted_answer_id, n.created_at)
 
 
+def merge_shard_graphs(out_path: str, shard_paths: List[str],
+                       edges: Iterable[Tuple[int, int, str, float]],
+                       valid_ids: Set[int]) -> Dict[str, int]:
+    """Глобальный ``graph.db`` режима ``full`` (п. 4.6 шаг 4, T5).
+
+    Создаёт файл по существующей схеме (``SCHEMA``), по очереди ``ATTACH`` шардовые БД и
+    ``INSERT INTO main.thread_nodes SELECT * FROM <shard>.thread_nodes`` (поток — без
+    выгрузки узлов в ОЗУ главного процесса), затем вставляет рёбра батчами (оба конца уже
+    проверены ``build_edges``, здесь — повторная проверка против ``valid_ids``), индексы
+    ``INDEXES`` — после вставки. Возвращает ``{"nodes": n, "edges": m}``.
+    """
+    tmp = out_path + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    conn = sqlite3.connect(tmp)
+    try:
+        conn.execute("PRAGMA journal_mode = OFF")
+        conn.execute("PRAGMA synchronous = OFF")
+        conn.executescript(SCHEMA)
+        for i, shard_path in enumerate(shard_paths):
+            if not os.path.isfile(shard_path):
+                continue
+            alias = f"_s{i}"
+            conn.execute(f"ATTACH DATABASE ? AS {alias}", (os.path.abspath(shard_path),))
+            conn.execute(f"INSERT INTO main.thread_nodes SELECT * FROM {alias}.thread_nodes")
+        edge_count = 0
+        batch: List[tuple] = []
+        for src, dst, kind, weight in edges:
+            if src not in valid_ids or dst not in valid_ids:
+                continue
+            batch.append((src, dst, kind, weight))
+            edge_count += 1
+            if len(batch) >= _BATCH:
+                conn.executemany("INSERT INTO thread_links VALUES (?,?,?,?)", batch)
+                batch = []
+        if batch:
+            conn.executemany("INSERT INTO thread_links VALUES (?,?,?,?)", batch)
+        conn.executescript(INDEXES)
+        conn.commit()
+        nodes = conn.execute("SELECT COUNT(*) FROM thread_nodes").fetchone()[0]
+        conn.close()
+        os.replace(tmp, out_path)
+    except BaseException:
+        conn.close()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return {"nodes": nodes, "edges": edge_count}
+
+
 def write_graph_db(path: str, nodes: Iterable[GraphNode],
                    edges: Iterable[Tuple[int, int, str, float]]) -> Dict[str, int]:
     """Записывает ``graph.db`` атомарно; возвращает ``{"nodes": n, "edges": m}``.
