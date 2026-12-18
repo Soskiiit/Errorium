@@ -230,12 +230,14 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
     shard_len_files = sorted(glob.glob(os.path.join(building, "doc_lengths_shard_*.bin")))
     merged_counts: Dict[str, int] = {"num_documents": len(valid_ids), "total_tokens": total_tokens, "avg_doc_length": 0.0}
     if shard_len_files:
-        merged_counts = merge_doc_lengths(shard_len_files, os.path.join(building, "doc_lengths.bin"))
+        log(f"[full] шаг 3/3: длинных шардов {len(shard_len_files)}, блоков {len(runs)} (k-way слияние длин -> doc_lengths.bin)")
+    merged_counts = merge_doc_lengths(shard_len_files, os.path.join(building, "doc_lengths.bin"))
     log(f"[full] шаг 3/3: длин слито {merged_counts['num_documents']} документов, {merged_counts['total_tokens']} токенов, "
         f"средняя {merged_counts['avg_doc_length']:.1f}")
     lengths = read_doc_lengths(os.path.join(building, "doc_lengths.bin")) if os.path.isfile(
         os.path.join(building, "doc_lengths.bin")) else {}
 
+    log(f"[full] шаг 3/3: блоков на слияние {len(runs)}, длин {len(lengths)} -> lexicon/postings/doc_lengths + lexicon.db sidecar")
     meta = finalize_index(runs, lengths, building, index_mode="full", timestamp=ts,
                           source={"mode": "full", "shard_count": K, "full_workers": workers,
                                   "sample_min_score": cfg.sample_min_score, "manifest": MANIFEST_FILE})
@@ -256,6 +258,7 @@ def run_full(cfg: Config, log: Callable[..., None] = print, timestamp: Optional[
         "avg_doc_length": meta["avg_doc_length"],
         "build_timestamp": ts,
     }
+    log(f"[full] шаг 3/3: metadata/manifest написаны ({meta['num_documents']} документов, {meta['vocabulary_size']} термов) -> публикация (атомарный os.replace из .building)")
     _atomic_write_json(os.path.join(building, MANIFEST_FILE), manifest)
     _publish(building, out_dir, meta, {"graph.db": global_graph, MANIFEST_FILE: os.path.join(building, MANIFEST_FILE)})
 

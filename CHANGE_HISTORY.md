@@ -1,5 +1,22 @@
 # CHANGE_HISTORY.md — История изменений проекта Errorium
 
+## [2026-12-18] — Full-сборка завершена: фикс слияния глобального графа (ATTACH/DETACH) + регрессионный тест; доставка на прод
+
+### Затронутые компоненты и спецификации:
+- `services/search_engine_indexer/src/indexer/graph_db.py` (`merge_shard_graphs`: autocommit `isolation_level=None` + ATTACH/DETACH по одному шарду — фикс ночного агента, проверен ревью), `services/search_engine_indexer/src/indexer/full.py` (доп. логи шага 3/3, безусловный `merge_doc_lengths`)
+- `tests/unit/test_graph_db.py` (+1: `TestMergeShardGraphs` — 12 шардов > лимита SQLite в 10 прикреплённых БД)
+- `docs/Tech/03-data.md` п. 4.6 шаг 4 — слияние глобального графа: autocommit, ATTACH/DETACH по одному шарду (лимит SQLite 10)
+
+### Суть изменений:
+1. Ночная full-сборка (2026-12-18, хост, 7z на SSD) завершилась третьей попыткой: шарды 64/64 готовы с первого прогона, но `merge_shard_graphs` падал на `too many attached databases - max 10` (ATTACH всех 64 шардовых БД без DETACH; тесты K=4 не покрывали лимит), затем на `database _s0 is locked` (DETACH внутри неявной транзакции). Фикс: autocommit + DETACH сразу после `INSERT SELECT` по каждому шарду.
+2. Регрессионный тест `test_more_than_ten_shards_attach_cap` (12 шардов, 36 узлов, ребро с невалидным концом отбрасывается): красный на HEAD-версии (падает на ATTACH), зелёный с фиксом.
+3. **Индекс опубликован 02:37**: 6 847 824 документа, 32 961 542 терма, 1 612 289 рёбер, avgdl 347.4, ~19 ГБ (`graph.db` 13.3 ГБ, `postings.bin` 2.6 ГБ, `lexicon.bin` 1.1 ГБ, `lexicon.db` 2.0 ГБ). `Engine.load` — ленивый режим, поиск работает. Прогноз «12 млн тредов / 33 ГБ» в доках завышен (включал соседское расширение sample); фактический строгий full — 6.85 млн / ~19 ГБ.
+4. Доставка на прод `err_vps`: ночной rsync упал (`rsync: command not found` на сервере), stale lock блокировал watchdog; watchdog остановлен, доставка перезапущена через `scp` в `~/Errorium/data/index-staging/` (~19 ГБ). Переключение индекса и рестарт core — только после обновления образа ядра (на сервере 967 MiB RAM; старый образ без ленивого ядра уйдёт в OOM на словаре 33 млн термов).
+
+### Результаты тестов/бенчмарка:
+- `test_graph_db.py` 27 OK (включая новый регрессионный), `test_full_mode.py` 13 OK, `test_spimi.py` 26 OK — с ночным фиксом в рабочем дереве.
+- Индекс опубликован атомарно (`metadata.json` последним), прежний индекс не затронут до публикации.
+
 ## [2026-12-18] — Фиксы ревью итерации 3: конкурентность ленивого ядра, импорт Python 3.13, guard возобновления, CORE_MAX_SCORED в compose
 
 ### Затронутые компоненты и спецификации:
