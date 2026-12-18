@@ -2380,6 +2380,21 @@
         return div.innerHTML;
     }
 
+    // Минимальный markdown (FR-2.5): *курсив*, **жирный**, `inline-код`.
+    // HTML экранируется первым; звёздочки внутри `кода` остаются литералом.
+    function renderInlineMarkdown(text) {
+        if (text === null || text === undefined) return '';
+        const escaped = escapeHtml(text);
+        return escaped.split(/(`[^`\n]+`)/g).map(part => {
+            if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
+                return '<code class="inline-code">' + part.slice(1, -1) + '</code>';
+            }
+            return part
+                .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+        }).join('');
+    }
+
     function scrollChatToBottom() {
         if (elements.messagesContainer) {
             elements.messagesContainer.scrollTop = elements.messagesContainer.scrollHeight;
@@ -2411,6 +2426,7 @@
         const copyCodeText = isRu ? 'Скопировать код' : 'Copy code';
         const starMapText = isRu ? 'Карта связей' : 'Star Map';
         const starMapTitle = isRu ? 'Открыть карту связей' : 'Open Star Map';
+        const thinkingText = isRu ? 'Errorium думает…' : 'Errorium is thinking…';
 
         const sources = assistantData.sources || [];
         const hasGraphSources = sources.length > 0 && sources.some(s => /questions\/(\d+)/.test(s.url || ''));
@@ -2436,7 +2452,11 @@
                 </button>
             </div>
 
-            <div class="card-solution-text">${escapeHtml(solution)}${isStreaming ? '<span class="typing-cursor"></span>' : ''}</div>
+            <div class="card-solution-text">${isStreaming && !solution ? `
+                <div class="thinking-indicator" role="status" aria-live="polite">
+                    <span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span>
+                    <span class="thinking-label">${thinkingText}</span>
+                </div>` : renderInlineMarkdown(solution)}${isStreaming && solution ? '<span class="typing-cursor"></span>' : ''}</div>
 
             ${assistantData.code ? `
             <div class="code-block-wrapper">
@@ -2638,7 +2658,7 @@
                         const deltaText = (data && typeof data === 'object' && data.text !== undefined) ? data.text : (typeof data === 'string' ? data : '');
                         accumulatedText += deltaText;
                         if (solutionTextEl) {
-                            solutionTextEl.textContent = accumulatedText;
+                            solutionTextEl.innerHTML = renderInlineMarkdown(accumulatedText) + '<span class="typing-cursor"></span>';
                         }
                         scrollChatToBottom();
                     } else if (eventName === 'done') {
@@ -2719,7 +2739,7 @@
                         const deltaText = (data && typeof data === 'object' && data.text !== undefined) ? data.text : (typeof data === 'string' ? data : '');
                         accumulatedText += deltaText;
                         if (solutionTextEl) {
-                            solutionTextEl.textContent = accumulatedText;
+                            solutionTextEl.innerHTML = renderInlineMarkdown(accumulatedText) + '<span class="typing-cursor"></span>';
                         }
                         scrollChatToBottom();
                     } else if (eventName === 'done') {

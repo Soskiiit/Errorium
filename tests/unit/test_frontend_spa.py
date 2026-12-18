@@ -612,6 +612,62 @@ class TestFrontendSPA(unittest.TestCase):
         else:
             self.skipTest("Node.js не установлен в текущем окружении для запуска node --check")
 
+
+class TestChatMarkdownAndThinking(unittest.TestCase):
+    """FR-2.5/FR-2.6: минимальный markdown (* и `) в ответах ассистента и заглушка ожидания."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(STATIC_DIR, "app.js"), encoding="utf-8") as f:
+            cls.app_js = f.read()
+        with open(os.path.join(STATIC_DIR, "css", "chat.css"), encoding="utf-8") as f:
+            cls.chat_css = f.read()
+
+    def test_inline_markdown_renderer_present(self):
+        self.assertIn("function renderInlineMarkdown", self.app_js)
+
+    def test_thinking_indicator_present(self):
+        self.assertIn("thinking-indicator", self.app_js)
+        self.assertIn("thinking-indicator", self.chat_css)
+        self.assertIn("thinking-dot", self.chat_css)
+
+    def test_inline_markdown_behavior_node(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js не установлен для функциональной проверки рендера")
+        funcs = []
+        for name in ("escapeHtml", "renderInlineMarkdown"):
+            m = re.search(r"function %s\(.*?\n    \}" % name, self.app_js, re.S)
+            self.assertIsNotNone(m, f"функция {name} не найдена в app.js")
+            funcs.append(m.group(0))
+        harness = """
+const document = { createElement: () => { let t = ''; return {
+    set textContent(v) { t = String(v); },
+    get innerHTML() { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+}; } };
+%s
+const cases = [
+    ['plain text', 'plain text'],
+    ['*italic*', '<em>italic</em>'],
+    ['**bold**', '<strong>bold</strong>'],
+    ['`code`', '<code class="inline-code">code</code>'],
+    ['mix *it* and `c`', 'mix <em>it</em> and <code class="inline-code">c</code>'],
+    ['`*literal*`', '<code class="inline-code">*literal*</code>'],
+    ['<script>*x*</script>', '&lt;script&gt;<em>x</em>&lt;/script&gt;'],
+    ['a * b * c', 'a <em> b </em> c'],
+    ['multi\\nline *it*', 'multi\\nline <em>it</em>'],
+];
+let fail = 0;
+for (const [inp, want] of cases) {
+    const got = renderInlineMarkdown(inp);
+    if (got !== want) { console.log('FAIL', JSON.stringify(inp), 'got:', got, 'want:', want); fail++; }
+}
+process.exit(fail ? 1 : 0);
+""" % "\n".join(funcs)
+        res = subprocess.run([node_bin, "-e", harness], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 

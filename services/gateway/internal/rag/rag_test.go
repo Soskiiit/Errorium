@@ -347,3 +347,48 @@ func TestOrchestrator_Semaphore_SlotReleasedOnError(t *testing.T) {
 	}
 	release()
 }
+
+// FR-2.2 (решение владельца 2026-12-18): приветливый ассистент вместо шаблонной
+// «суть/код/профилактика» на любой запрос; инструкция адаптивна к типу запроса.
+func TestOrchestrator_PromptFriendlyAndAdaptive(t *testing.T) {
+	var gotSystem, gotUser string
+	mockClient := &mockLLMClient{
+		completeFunc: func(ctx context.Context, system, user string, p llm.Params) (string, error) {
+			gotSystem, gotUser = system, user
+			return "Привет! Чем помочь?", nil
+		},
+	}
+	store := &mockRagConfigStore{cfg: &domain.RagConfig{
+		Provider:     domain.LLMProviderOpenAI,
+		Model:        "gpt-4o-mini",
+		SystemPrompt: "", // пусто → дефолт оркестратора
+		Temperature:  0.2,
+		MaxTokens:    1024,
+	}}
+	sem := rag.NewSemaphore(4)
+	orch := rag.NewOrchestrator(store, sem, mockClient, mockClient, "sk-test", "https://api.openai.com/v1", "", nil)
+
+	if _, err := orch.Synthesize(context.Background(), "привет", nil); err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(gotSystem), "приветлив") {
+		t.Errorf("default system prompt is not friendly: %q", gotSystem)
+	}
+	if !strings.Contains(gotUser, "приветствие") {
+		t.Errorf("user prompt lacks greeting-adaptive instruction: %q", gotUser)
+	}
+	if strings.Contains(gotUser, "Сначала объясни суть и первопричину проблемы, затем приведи ОДИН") {
+		t.Errorf("user prompt still forces rigid structure for every query")
+	}
+	if !strings.Contains(gotUser, "```remember") {
+		t.Errorf("remember instruction (ADR-014) missing")
+	}
+
+	// Вопрос об ошибке: структура «суть/код/профилактика» сохраняется
+	if _, err := orch.Synthesize(context.Background(), "NullPointerException в Java", nil); err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	if !strings.Contains(gotUser, "первопричину") || !strings.Contains(gotUser, "fenced") {
+		t.Errorf("error-query instruction lost structure: %q", gotUser)
+	}
+}

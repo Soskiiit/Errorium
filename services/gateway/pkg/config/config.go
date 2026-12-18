@@ -207,7 +207,7 @@ func Load() *Config {
 		Temperature:   llmTemperature,
 		MaxTokens:     llmMaxTokens,
 		MaxConcurrent: llmMaxConcurrent,
-		SystemPrompt:  getEnv("RAG_SYSTEM_PROMPT", "Ты — Errorium AI, ассистент-эксперт по разработке и отладке ПО. Анализируй контекст из базы знаний Stack Overflow и отвечай чётко, структурированно и только по существу ошибки."),
+		SystemPrompt:  getEnv("RAG_SYSTEM_PROMPT", "Ты — Errorium AI, приветливый ассистент по разработке и отладке ПО. Отвечай на русском, естественно и по-человечески. На приветствия и общие вопросы отвечай кратко и дружелюбно, без кода и шаблонных секций. На вопросы об ошибках помогай по существу: причина, исправленный код, профилактика. Опирайся на переданные источники Stack Overflow и не выдумывай их."),
 		OpenAI: OpenAIConfig{
 			BaseURL:   getEnv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
 			APIKey:    getEnv("OPENAI_API_KEY", ""),
