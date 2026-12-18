@@ -133,7 +133,14 @@ def merge_shard_graphs(out_path: str, shard_paths: List[str],
     tmp = out_path + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
-    conn = sqlite3.connect(tmp)
+    # autocommit: DETACH после SELECT внутри открытой неявной транзакции валится
+    # ``database _s0 is locked`` (graph_db.py:153 при повторном прогоне после фикса
+    # attach-cap). isolation_level=None — нет открытой транзакции на main: shared-lock
+    # шардовой БД снимается по завершении SELECT (поток узлов сохранён, в ОЗУ главного
+    # процесса ничего не выгружается), ATTACH/DETACH per-shard работают без cap и без
+    # lock; рёбра/INDEXES/commit/os.replace — по-прежнему, атомарность временному файлу
+    # не нужна (tmp новый, финал — os.replace).
+    conn = sqlite3.connect(tmp, isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode = OFF")
         conn.execute("PRAGMA synchronous = OFF")
@@ -142,8 +149,13 @@ def merge_shard_graphs(out_path: str, shard_paths: List[str],
             if not os.path.isfile(shard_path):
                 continue
             alias = f"_s{i}"
+            # один ATTACH за раз: лимит SQLite по умолчанию 10 прикреплённых БД на
+            # соединение; 64 шарда подряд без DETACH валились ``too many attached
+            # databases - max 10`` (graph_db.py:145, 01:52:14). DETACH сразу после
+            # INSERT SELECT (в autocommit нет упавшей транзакции — нет lock).
             conn.execute(f"ATTACH DATABASE ? AS {alias}", (os.path.abspath(shard_path),))
             conn.execute(f"INSERT INTO main.thread_nodes SELECT * FROM {alias}.thread_nodes")
+            conn.execute(f"DETACH DATABASE {alias}")
         edge_count = 0
         batch: List[tuple] = []
         for src, dst, kind, weight in edges:

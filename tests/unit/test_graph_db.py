@@ -126,6 +126,36 @@ class TestNodeFromCorpusDoc(unittest.TestCase):
         self.assertEqual(n.best_answer_body, "<p>ok</p>")
 
 
+class TestMergeShardGraphs(unittest.TestCase):
+    def test_more_than_ten_shards_attach_cap(self):
+        # Регрессия: лимит SQLite — 10 прикреплённых БД на соединение; full-режим K=64.
+        # ATTACH всех шардов без DETACH валится «too many attached databases - max 10»
+        # (ночная сборка 2026-12-18); DETACH без autocommit — «database _s0 is locked».
+        from indexer.graph_db import merge_shard_graphs
+        with tempfile.TemporaryDirectory() as root:
+            shard_paths = []
+            all_ids = set()
+            for r in range(12):
+                ids = [r * 100 + i for i in range(1, 4)]
+                all_ids.update(ids)
+                path = os.path.join(root, f"graph_shard_{r}.db")
+                write_graph_db(path, [node(d) for d in ids], [])
+                shard_paths.append(path)
+            edges = [(1, 101, "LINKED_IN_ANSWER", 1.0), (1, 9999, "LINKED_IN_ANSWER", 1.0)]
+            out = os.path.join(root, "graph.db")
+            counts = merge_shard_graphs(out, shard_paths, edges, all_ids)
+            self.assertEqual(counts["nodes"], len(all_ids))
+            self.assertEqual(counts["edges"], 1)  # ребро в 9999 отброшено (конец не валиден)
+            conn = sqlite3.connect(out)
+            try:
+                nodes = {row[0] for row in conn.execute("SELECT doc_id FROM thread_nodes")}
+                links = conn.execute("SELECT source_doc_id, target_doc_id FROM thread_links").fetchall()
+            finally:
+                conn.close()
+            self.assertEqual(nodes, all_ids)
+            self.assertEqual(links, [(1, 101)])
+
+
 class TestWriteGraphDb(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
